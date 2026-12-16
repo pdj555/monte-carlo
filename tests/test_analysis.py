@@ -201,3 +201,42 @@ def test_drawdown_counts_from_the_starting_price():
     assert with_start["max_drawdown_mean"] == pytest.approx(0.06)
     assert with_start["prob_drawdown_10_pct"] == pytest.approx(0.5)
     assert summarize_final_prices(paths)["max_drawdown_mean"] == pytest.approx(0.0)
+
+
+def _two_point_paths(up: float, down: float, p_up: float, scenarios: int = 100) -> pd.DataFrame:
+    """Final prices from 100: ``scenarios * p_up`` end at 100*(1+up), the rest at 100*(1-down)."""
+
+    ups = round(scenarios * p_up)
+    finals = [100.0 * (1.0 + up)] * ups + [100.0 * (1.0 - down)] * (scenarios - ups)
+    return pd.DataFrame([finals], index=pd.RangeIndex(1, 2, name="day"))
+
+
+def test_kelly_fraction_is_the_growth_optimal_stake_not_the_binary_bet_formula():
+    # +50% with probability 0.55, -50% otherwise. Growth-optimal stake:
+    # f* = p/b - (1 - p)/a = 0.55/0.5 - 0.45/0.5 = 0.20.
+    # The binary-bet formula p - (1 - p)/(a/b) assumes a loss wipes out the whole
+    # stake and gives 0.10, half the right size.
+    summary = summarize_final_prices(_two_point_paths(0.5, 0.5, 0.55), current_price=100.0)
+
+    assert summary["kelly_fraction"] == pytest.approx(0.20, abs=1e-6)
+
+
+def test_kelly_fraction_is_measured_against_cash():
+    # +6% or -2% with equal odds: a 2% expected return. Against no cash return the
+    # stake is positive; against 3% cash over the same horizon it is zero.
+    paths = _two_point_paths(0.06, 0.02, 0.5)
+
+    assert summarize_final_prices(paths, current_price=100.0)["kelly_fraction"] > 0.5
+    against_cash = summarize_final_prices(paths, current_price=100.0, benchmark_return_pct=0.03)
+    assert against_cash["kelly_fraction"] == 0.0
+    # Exactly zero, so the ranking reads AVOID rather than a rounding-error WATCH.
+    assert against_cash["growth_edge"] == 0.0
+
+
+def test_growth_edge_is_annual_log_growth_over_cash_at_the_kelly_stake():
+    paths = _two_point_paths(0.5, 0.5, 0.55)
+    summary = summarize_final_prices(paths, current_price=100.0, horizon_days=126)
+
+    f = 0.20
+    per_horizon = 0.55 * np.log(1 + f * 0.5) + 0.45 * np.log(1 - f * 0.5)
+    assert summary["growth_edge"] == pytest.approx(per_horizon * 252 / 126, rel=1e-6)

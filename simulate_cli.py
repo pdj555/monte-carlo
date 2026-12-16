@@ -26,6 +26,7 @@ from decision import (
     build_action_plan,
     build_execution_plan,
     enforce_portfolio_risk_budget,
+    horizon_var_budget,
     rank_tickers,
     recommend_allocations,
 )
@@ -75,8 +76,9 @@ SIMULATION_ARG_DEFAULTS: dict[str, object] = {
     "annual_cash_yield": 0.04,
     "min_expected_return": 0.0,
     "min_prob_up": 0.5,
+    # 95% VaR budget per trading day, scaled to the horizon by sqrt(time).
     "portfolio_risk_budget_pct": 0.02,
-    "max_var_95_pct": 0.25,
+    "max_var_95_pct": None,
     "max_drawdown_q95_pct": None,
     "target_return_pct": None,
     "max_loss_pct": None,
@@ -399,7 +401,9 @@ def run(
     artefacts: dict[str, dict[str, str]] = {}
     errors: list[dict[str, str]] = []
     ai_summaries: dict[str, str] = {}
-    horizon_years = float(args.days) * float(args.dt) / 252.0
+    horizon_days = float(args.days) * float(args.dt)
+    horizon_years = horizon_days / 252.0
+    var_budget = horizon_var_budget(float(args.portfolio_risk_budget_pct), horizon_days)
     benchmark_return_pct = (1.0 + float(args.annual_cash_yield)) ** horizon_years - 1.0
 
     returns_by_ticker: dict[str, pd.Series] = {}
@@ -463,6 +467,7 @@ def run(
             ),
             max_loss_pct=(None if args.max_loss_pct is None else float(args.max_loss_pct)),
             benchmark_return_pct=benchmark_return_pct,
+            horizon_days=horizon_days,
         )
         summaries[ticker] = summary
 
@@ -527,7 +532,9 @@ def run(
             rankings,
             min_expected_return=float(args.min_expected_return),
             min_prob_above_current=float(args.min_prob_up),
-            max_value_at_risk_95_pct=float(args.max_var_95_pct),
+            max_value_at_risk_95_pct=(
+                None if args.max_var_95_pct is None else float(args.max_var_95_pct)
+            ),
             max_drawdown_q95=(
                 None
                 if args.max_drawdown_q95_pct is None
@@ -557,7 +564,7 @@ def run(
         allocations = enforce_portfolio_risk_budget(
             allocations,
             rankings,
-            max_portfolio_var_95_pct=float(args.portfolio_risk_budget_pct),
+            max_portfolio_var_95_pct=var_budget,
             portfolio_var_95_pct=float(
                 allocation_portfolio_summary.get("value_at_risk_95_pct", 0.0)
             ),
@@ -572,7 +579,7 @@ def run(
         allocations = enforce_portfolio_risk_budget(
             allocations,
             rankings,
-            max_portfolio_var_95_pct=float(args.portfolio_risk_budget_pct),
+            max_portfolio_var_95_pct=var_budget,
         )
     action_plan = build_action_plan(rankings, allocations)
     execution_plan = pd.DataFrame()

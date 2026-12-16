@@ -17,6 +17,7 @@ from data import PriceDataError, fetch_prices, get_price_source, require_positiv
 from decision import (
     apply_risk_guards,
     enforce_portfolio_risk_budget,
+    horizon_var_budget,
     rank_tickers,
     recommend_allocations,
 )
@@ -49,7 +50,7 @@ BACKTEST_ARG_DEFAULTS: dict[str, object] = {
     "annual_cash_yield": 0.04,
     "min_expected_return": 0.0,
     "min_prob_up": 0.5,
-    "max_var_95_pct": 0.25,
+    "max_var_95_pct": None,
     "max_drawdown_q95_pct": None,
     "portfolio_risk_budget_pct": 0.02,
     "verbose": False,
@@ -251,7 +252,7 @@ def run_walk_forward_backtest(
     allow_local_fallback: bool = True,
     min_expected_return: float = 0.0,
     min_prob_up: float = 0.5,
-    max_var_95_pct: float = 0.25,
+    max_var_95_pct: float | None = None,
     max_drawdown_q95_pct: float | None = None,
     portfolio_risk_budget_pct: float = 0.02,
     transaction_cost_bps: float = 0.0,
@@ -338,6 +339,7 @@ def run_walk_forward_backtest(
                 simulations,
                 current_price=float(current_prices[ticker]),
                 benchmark_return_pct=cash_period_return,
+                horizon_days=holding_days,
             )
 
         summary_df = pd.DataFrame(ticker_summaries).T
@@ -352,7 +354,7 @@ def run_walk_forward_backtest(
         allocations = _select_backtest_allocations(
             rankings,
             top_k=top_k,
-            portfolio_risk_budget_pct=portfolio_risk_budget_pct,
+            portfolio_risk_budget_pct=horizon_var_budget(portfolio_risk_budget_pct, holding_days),
         )
 
         current_weights = allocations["weight"] if not allocations.empty else pd.Series(dtype=float)
@@ -476,7 +478,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--annual-cash-yield", type=_non_negative_float, default=0.04)
     parser.add_argument("--min-expected-return", type=float, default=0.0)
     parser.add_argument("--min-prob-up", type=float, default=0.5)
-    parser.add_argument("--max-var-95-pct", type=_non_negative_float, default=0.25)
+    parser.add_argument("--max-var-95-pct", type=_non_negative_float, default=None)
     parser.add_argument("--max-drawdown-q95-pct", type=_non_negative_float, default=None)
     parser.add_argument("--portfolio-risk-budget-pct", type=_non_negative_float, default=0.02)
     parser.add_argument("--verbose", action="store_true")
@@ -527,7 +529,7 @@ def run(
         allow_local_fallback=bool(getattr(args, "allow_local_fallback", True)),
         min_expected_return=float(args.min_expected_return),
         min_prob_up=float(args.min_prob_up),
-        max_var_95_pct=float(args.max_var_95_pct),
+        max_var_95_pct=None if args.max_var_95_pct is None else float(args.max_var_95_pct),
         max_drawdown_q95_pct=(
             None
             if args.max_drawdown_q95_pct is None

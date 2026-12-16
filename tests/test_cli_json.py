@@ -503,7 +503,14 @@ def test_schema_command_prints_the_committed_schema_from_any_directory(tmp_path)
 
 
 def test_seeded_simulate_matches_the_committed_golden_result(validator):
-    """Catches a dependency or engine change that moves the numbers."""
+    """Catches a dependency or engine change that moves the numbers.
+
+    Rebuilt when the ranking moved to the growth-optimal stake. The bundled
+    AAPL sample never falls, so the old binary-bet Kelly formula divided by a zero
+    average loss and reported 0; the growth-optimal stake is 1. The score is now
+    annual growth over cash in points, and AAPL is sized at half that stake (50%)
+    instead of the old fixed 60% cap.
+    """
 
     golden = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
     completed = _run(*golden["config"]["reproduce"][1:])

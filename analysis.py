@@ -6,6 +6,37 @@ import numpy as np
 import pandas as pd
 
 _DEFAULT_QUANTILES: tuple[float, ...] = (0.05, 0.25, 0.75, 0.95)
+TRADING_DAYS_PER_YEAR = 252
+
+
+def growth_optimal_fraction(returns: np.ndarray, cash_return: float = 0.0) -> float:
+    """Stake in [0, 1] that maximizes expected log wealth against cash (the Kelly stake).
+
+    Wealth over the horizon is ``(1 - f)(1 + cash) + f(1 + R)``. Its expected log is
+    concave in ``f``, so the optimum is where the derivative crosses zero. Unlike the
+    binary-bet formula ``p - (1 - p) / payoff``, this uses every simulated outcome
+    and does not assume a loss takes the whole stake.
+    """
+
+    gross = 1.0 + np.asarray(returns, dtype=float)
+    cash = 1.0 + float(cash_return)
+    excess = gross - cash
+
+    def slope(f: float) -> float:
+        return float(np.mean(excess / ((1.0 - f) * cash + f * gross)))
+
+    if slope(0.0) <= 0.0:
+        return 0.0
+    if slope(1.0) >= 0.0:
+        return 1.0
+    low, high = 0.0, 1.0
+    for _ in range(60):
+        middle = 0.5 * (low + high)
+        if slope(middle) > 0.0:
+            low = middle
+        else:
+            high = middle
+    return 0.5 * (low + high)
 
 
 def _median_first_hit_day(hit_frame: pd.DataFrame) -> float:
@@ -29,8 +60,16 @@ def summarize_final_prices(
     target_return_pct: float | None = None,
     max_loss_pct: float | None = None,
     benchmark_return_pct: float | None = None,
+    horizon_days: float | None = None,
 ) -> pd.Series:
-    """Return summary statistics for the final simulated prices."""
+    """Return summary statistics for the final simulated prices.
+
+    ``kelly_fraction`` is the growth-optimal stake against cash earning
+    ``benchmark_return_pct`` over the horizon. ``growth_edge`` is the extra log
+    growth a year that stake earns over cash. Both stay put when only the horizon
+    changes, so a decision built on them does not flip with ``--days``.
+    ``horizon_days`` defaults to the number of simulated rows.
+    """
 
     if df.empty:
         raise ValueError("df must contain simulation results")
@@ -65,16 +104,22 @@ def summarize_final_prices(
         avg_win = float(wins.mean()) if not wins.empty else 0.0
         avg_loss = float((-losses).mean()) if not losses.empty else 0.0
         payoff_ratio = avg_win / avg_loss if avg_loss > 0 else 10.0
-        kelly_fraction = 0.0
-        if avg_loss > 0 and avg_win > 0:
-            p_win = float((simple_returns > 0).mean())
-            kelly_fraction = p_win - ((1.0 - p_win) / payoff_ratio)
-            kelly_fraction = float(min(max(kelly_fraction, 0.0), 1.0))
+
+        cash_return = 0.0 if benchmark_return_pct is None else float(benchmark_return_pct)
+        outcomes = simple_returns.to_numpy(dtype=float)
+        kelly_fraction = growth_optimal_fraction(outcomes, cash_return)
+        horizon = float(len(df.index) if horizon_days is None else horizon_days)
+        if horizon <= 0:
+            raise ValueError("horizon_days must be positive when provided")
+        # Log of wealth relative to all-cash; exactly 0 when the stake is 0.
+        relative = kelly_fraction * (outcomes - cash_return) / (1.0 + cash_return)
+        log_edge = float(np.mean(np.log1p(relative)))
 
         summary["avg_upside_pct"] = avg_win
         summary["avg_downside_pct"] = avg_loss
         summary["payoff_ratio"] = float(payoff_ratio)
         summary["kelly_fraction"] = float(kelly_fraction)
+        summary["growth_edge"] = max(0.0, log_edge) * TRADING_DAYS_PER_YEAR / horizon
 
         q05 = float(final_prices.quantile(0.05))
         q01 = float(final_prices.quantile(0.01))
@@ -254,6 +299,7 @@ def summarize_equal_weight_portfolio(
 
 
 __all__ = [
+    "growth_optimal_fraction",
     "summarize_final_prices",
     "summarize_equal_weight_portfolio",
     "summarize_weighted_portfolio",
