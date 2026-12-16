@@ -1,12 +1,27 @@
 """Decision rules built on top of simulation summaries."""
 
+import math
 from collections.abc import Mapping
 
 import pandas as pd
 
 
+# Score is annual compound growth over cash, in percentage points, earned at the
+# growth-optimal (Kelly) stake. It is zero when holding the asset cannot beat cash.
+BUY_EDGE_POINTS = 2.0
+# Half Kelly: most of the growth of full Kelly for about half the volatility, and a
+# margin for the error in a drift estimated from history.
+KELLY_SCALE = 0.5
+
+
 def rank_tickers(summaries: pd.DataFrame) -> pd.DataFrame:
-    """Rank tickers using a simple upside-vs-downside score."""
+    """Rank tickers by the compound growth over cash their Kelly stake earns.
+
+    The score is ``100 * growth_edge``: points a year of log growth over cash.
+    Drift and variance both scale with the horizon, so the stake and the edge do
+    not change when only ``--days`` does, and neither does the verdict. AVOID means
+    no stake beats cash; BUY means at least ``BUY_EDGE_POINTS`` a year.
+    """
 
     if summaries.empty:
         return pd.DataFrame(
@@ -15,64 +30,43 @@ def rank_tickers(summaries: pd.DataFrame) -> pd.DataFrame:
                 "expected_return",
                 "prob_above_current",
                 "value_at_risk_95_pct",
+                "kelly_fraction",
                 "recommendation",
             ]
         )
 
-    required = {"expected_return", "prob_above_current", "value_at_risk_95_pct"}
+    required = {
+        "expected_return",
+        "prob_above_current",
+        "value_at_risk_95_pct",
+        "kelly_fraction",
+        "growth_edge",
+    }
     missing = sorted(required - set(summaries.columns))
     if missing:
         joined = ", ".join(missing)
         raise ValueError(f"summaries missing required columns: {joined}")
 
-    ranking = summaries.loc[:, sorted(required)].copy()
-    if "kelly_fraction" in summaries.columns:
-        ranking["kelly_fraction"] = summaries["kelly_fraction"].clip(lower=0.0, upper=1.0)
-    if "max_drawdown_q95" in summaries.columns:
-        ranking["max_drawdown_q95"] = summaries["max_drawdown_q95"]
-    if "prob_hit_target" in summaries.columns:
-        ranking["prob_hit_target"] = summaries["prob_hit_target"]
-    if "prob_breach_max_loss" in summaries.columns:
-        ranking["prob_breach_max_loss"] = summaries["prob_breach_max_loss"]
-
-    downside_col = "expected_shortfall_95_pct"
-    if downside_col in summaries.columns:
-        ranking[downside_col] = summaries[downside_col]
-        downside_penalty = ranking[downside_col]
-    else:
-        downside_penalty = ranking["value_at_risk_95_pct"]
-
-    drawdown_penalty = (
-        summaries["max_drawdown_q95"]
-        if "max_drawdown_q95" in summaries.columns
-        else 0.0
-    )
-
-    expected_return_signal = (
-        summaries["expected_excess_return"]
-        if "expected_excess_return" in summaries.columns
-        else ranking["expected_return"]
-    )
-    if "expected_excess_return" in summaries.columns:
-        ranking["expected_excess_return"] = summaries["expected_excess_return"]
-    if "prob_beat_benchmark" in summaries.columns:
-        ranking["prob_beat_benchmark"] = summaries["prob_beat_benchmark"]
-
-    ranking["score"] = (
-        expected_return_signal * 100.0
-        + (ranking["prob_above_current"] - 0.5) * 40.0
-        - downside_penalty * 100.0
-        - drawdown_penalty * 35.0
-    )
-    if "prob_beat_benchmark" in ranking.columns:
-        ranking["score"] += (ranking["prob_beat_benchmark"] - 0.5) * 20.0
-    if "kelly_fraction" in ranking.columns:
-        ranking["score"] += ranking["kelly_fraction"] * 20.0
+    carried = [
+        "expected_return",
+        "prob_above_current",
+        "value_at_risk_95_pct",
+        "kelly_fraction",
+        "max_drawdown_q95",
+        "expected_shortfall_95_pct",
+        "expected_excess_return",
+        "prob_beat_benchmark",
+        "prob_hit_target",
+        "prob_breach_max_loss",
+    ]
+    ranking = summaries.loc[:, [column for column in carried if column in summaries.columns]].copy()
+    ranking["kelly_fraction"] = ranking["kelly_fraction"].clip(lower=0.0, upper=1.0)
+    ranking["score"] = summaries["growth_edge"].clip(lower=0.0) * 100.0
 
     ranking["recommendation"] = "WATCH"
-    ranking.loc[ranking["score"] >= 10.0, "recommendation"] = "BUY"
+    ranking.loc[ranking["score"] >= BUY_EDGE_POINTS, "recommendation"] = "BUY"
     ranking.loc[ranking["score"] <= 0.0, "recommendation"] = "AVOID"
-    ranking = ranking.sort_values("score", ascending=False)
+    ranking = ranking.sort_values("score", ascending=False, kind="stable")
     ranking.index.name = "ticker"
     return ranking
 
@@ -81,64 +75,60 @@ def recommend_allocations(
     rankings: pd.DataFrame,
     *,
     max_weight: float = 0.6,
+    kelly_scale: float = KELLY_SCALE,
 ) -> pd.DataFrame:
-    """Convert ticker rankings into pragmatic portfolio weights."""
+    """Size each eligible ticker at a fraction of its Kelly stake.
+
+    Each weight is ``kelly_scale * kelly_fraction``, capped at ``max_weight``. If
+    the weights add up to more than 1 they are scaled down together; whatever is
+    left stays in cash.
+    """
 
     if rankings.empty:
         return pd.DataFrame(columns=["score", "value_at_risk_95_pct", "weight"])
 
-    required = {"score", "value_at_risk_95_pct", "recommendation"}
+    required = {"score", "value_at_risk_95_pct", "recommendation", "kelly_fraction"}
     missing = sorted(required - set(rankings.columns))
     if missing:
         joined = ", ".join(missing)
         raise ValueError(f"rankings missing required columns: {joined}")
     if not 0 < max_weight <= 1:
         raise ValueError("max_weight must be between 0 and 1")
+    if not 0 < kelly_scale <= 1:
+        raise ValueError("kelly_scale must be between 0 and 1")
 
     eligible = rankings[rankings["recommendation"] != "AVOID"].copy()
+    weights = (eligible["kelly_fraction"].clip(lower=0.0, upper=1.0) * kelly_scale).clip(
+        upper=max_weight
+    )
+    eligible = eligible[weights > 0.0]
+    weights = weights[weights > 0.0]
     if eligible.empty:
         return pd.DataFrame(columns=["score", "value_at_risk_95_pct", "weight"])
 
-    downside_col = (
-        "expected_shortfall_95_pct"
-        if "expected_shortfall_95_pct" in eligible.columns
-        else "value_at_risk_95_pct"
-    )
-
-    signal = eligible["score"].clip(lower=0.0)
-    if "kelly_fraction" in eligible.columns:
-        signal = signal * (0.5 + eligible["kelly_fraction"].clip(lower=0.0, upper=1.0))
-    risk_scale = 1.0 / (1.0 + eligible[downside_col].clip(lower=0.0))
-    raw = signal * risk_scale
-
-    if float(raw.sum()) <= 0:
-        raw = pd.Series(1.0, index=eligible.index)
-
-    target_invested = min(1.0, len(eligible) * max_weight)
-    priorities = raw / raw.sum()
-
-    low = 0.0
-    high = 1.0
-    while float(priorities.mul(high).clip(upper=max_weight).sum()) < target_invested:
-        high *= 2.0
-
-    for _ in range(60):
-        alpha = (low + high) / 2.0
-        invested = float(priorities.mul(alpha).clip(upper=max_weight).sum())
-        if invested < target_invested:
-            low = alpha
-        else:
-            high = alpha
-
-    weights = priorities.mul(high).clip(upper=max_weight)
-    if float(weights.sum()) > 0:
-        weights *= target_invested / float(weights.sum())
+    total = float(weights.sum())
+    if total > 1.0:
+        weights = weights / total
 
     allocation = eligible.loc[:, ["score", "value_at_risk_95_pct"]].copy()
     allocation["weight"] = weights
-    allocation = allocation.sort_values("weight", ascending=False)
+    allocation = allocation.sort_values("weight", ascending=False, kind="stable")
     allocation.index.name = "ticker"
     return allocation
+
+
+def horizon_var_budget(daily_var_95_pct: float, days: float) -> float:
+    """A 95% VaR budget stated per trading day, scaled to ``days`` by sqrt(time).
+
+    VaR grows with the square root of the horizon. A fixed budget compared to VaR
+    at whatever horizon was asked for is strict at a year and loose at a week.
+    """
+
+    if daily_var_95_pct < 0:
+        raise ValueError("daily_var_95_pct must be non-negative")
+    if days <= 0:
+        raise ValueError("days must be positive")
+    return float(daily_var_95_pct) * math.sqrt(float(days))
 
 
 def enforce_portfolio_risk_budget(
@@ -188,12 +178,17 @@ def apply_risk_guards(
     *,
     min_expected_return: float = 0.0,
     min_prob_above_current: float = 0.5,
-    max_value_at_risk_95_pct: float = 0.25,
+    max_value_at_risk_95_pct: float | None = None,
     max_drawdown_q95: float | None = None,
     min_prob_hit_target: float | None = None,
     max_prob_breach_loss: float | None = None,
 ) -> pd.DataFrame:
-    """Apply hard risk/reward filters to ranking output."""
+    """Apply hard risk/reward filters to ranking output.
+
+    There is no per-name VaR cap unless ``max_value_at_risk_95_pct`` is given:
+    position size is set by the Kelly stake and the portfolio VaR budget, which
+    shrink a volatile name instead of refusing it.
+    """
 
     if rankings.empty:
         return rankings.copy()
@@ -215,8 +210,8 @@ def apply_risk_guards(
         raise ValueError("min_prob_hit_target must be between 0 and 1 when provided")
     if max_prob_breach_loss is not None and not 0 <= max_prob_breach_loss <= 1:
         raise ValueError("max_prob_breach_loss must be between 0 and 1 when provided")
-    if max_value_at_risk_95_pct < 0:
-        raise ValueError("max_value_at_risk_95_pct must be non-negative")
+    if max_value_at_risk_95_pct is not None and max_value_at_risk_95_pct < 0:
+        raise ValueError("max_value_at_risk_95_pct must be non-negative when provided")
     if max_drawdown_q95 is not None and max_drawdown_q95 < 0:
         raise ValueError("max_drawdown_q95 must be non-negative when provided")
 
@@ -225,7 +220,11 @@ def apply_risk_guards(
 
     fail_expected = guarded["expected_return"] < min_expected_return
     fail_prob = guarded["prob_above_current"] < min_prob_above_current
-    fail_var = guarded["value_at_risk_95_pct"] > max_value_at_risk_95_pct
+    fail_var = (
+        guarded["value_at_risk_95_pct"] > max_value_at_risk_95_pct
+        if max_value_at_risk_95_pct is not None
+        else pd.Series(False, index=guarded.index)
+    )
     fail_drawdown = (
         guarded["max_drawdown_q95"] > max_drawdown_q95
         if max_drawdown_q95 is not None and "max_drawdown_q95" in guarded.columns
@@ -306,7 +305,7 @@ def build_action_plan(
     top_weight = float(allocations.loc[top_ticker, "weight"])
     top_score = float(top_row["score"])
 
-    if top_score >= 10 and top_weight >= 0.5:
+    if top_row["recommendation"] == "BUY" and top_weight >= 0.5:
         stance = "RISK_ON"
         verb = "Concentrate"
     elif top_score > 0:
@@ -318,11 +317,14 @@ def build_action_plan(
 
     focus_list = allocations.index.tolist()
     headline = (
-        f"{verb} in {top_ticker} ({top_weight:.1%} weight, score {top_score:.1f}). "
-        "Avoid weak names."
+        f"{verb} in {top_ticker} ({top_weight:.1%} weight, "
+        f"{top_score:+.1f} pts/yr compound growth over cash)."
     )
-    cash_weight = max(0.0, 1.0 - float(allocations["weight"].sum()))
-    if cash_weight > 0:
+    if avoid_list:
+        headline = f"{headline} Avoid {', '.join(avoid_list)}."
+    cash_weight = 1.0 - float(allocations["weight"].sum())
+    cash_weight = cash_weight if cash_weight >= 1e-9 else 0.0
+    if cash_weight >= 0.0005:
         headline = f"{headline} Keep {cash_weight:.1%} in cash."
 
     return {
@@ -380,10 +382,13 @@ def build_execution_plan(
 
 
 __all__ = [
+    "BUY_EDGE_POINTS",
+    "KELLY_SCALE",
     "apply_risk_guards",
     "build_action_plan",
     "build_execution_plan",
     "enforce_portfolio_risk_budget",
+    "horizon_var_budget",
     "rank_tickers",
     "recommend_allocations",
 ]

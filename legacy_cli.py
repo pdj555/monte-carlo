@@ -284,15 +284,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.02,
         help=(
-            "Hard cap for blended portfolio 95%% VaR as a fraction of total capital; "
-            "allocations are auto-scaled down to respect this budget."
+            "Portfolio 95%% VaR budget per trading day as a fraction of capital, scaled "
+            "to the horizon by the square root of time; allocations are scaled down "
+            "to respect it."
         ),
     )
     parser.add_argument(
         "--max-var-95-pct",
         type=float,
-        default=0.25,
-        help="Maximum allowed 95%% VaR as a percent of current price (e.g. 0.20 = 20%%).",
+        default=None,
+        help="Optional per-name cap on horizon 95%% VaR as a fraction of price (0.20 = 20%%).",
     )
     parser.add_argument(
         "--max-drawdown-q95-pct",

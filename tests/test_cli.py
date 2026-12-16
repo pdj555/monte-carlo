@@ -923,7 +923,7 @@ def test_cli_applies_portfolio_risk_budget_scaling(tmp_path):
                 str(data_dir),
                 "--offline-only",
                 "--portfolio-risk-budget-pct",
-                "0.01",
+                "0.001",
                 "--shock-probability",
                 "0.02",
                 "--shock-return",
@@ -946,7 +946,7 @@ def test_cli_applies_portfolio_risk_budget_scaling(tmp_path):
     )
 
     assert constrained_weight < unconstrained_weight
-    assert constrained["report"]["portfolio_risk_budget_pct"] == pytest.approx(0.01)
+    assert constrained["report"]["portfolio_risk_budget_pct"] == pytest.approx(0.001)
 
 
 def test_cli_generates_execution_plan_when_capital_is_provided(tmp_path):
