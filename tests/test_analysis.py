@@ -240,3 +240,22 @@ def test_growth_edge_is_annual_log_growth_over_cash_at_the_kelly_stake():
     f = 0.20
     per_horizon = 0.55 * np.log(1 + f * 0.5) + 0.45 * np.log(1 - f * 0.5)
     assert summary["growth_edge"] == pytest.approx(per_horizon * 252 / 126, rel=1e-6)
+
+
+def test_portfolio_growth_edge_uses_the_supplied_horizon():
+    # Two rows of path but a 252-day horizon, as with --days 126 --dt 2: the edge
+    # must annualize over the horizon, not over the number of rows.
+    sims = pd.DataFrame({("AAPL", 0): [100.0, 80.0], ("AAPL", 1): [100.0, 140.0]})
+    sims.columns = pd.MultiIndex.from_tuples(sims.columns, names=["ticker", "scenario"])
+    alone = summarize_final_prices(sims["AAPL"], current_price=100.0, horizon_days=252)
+    assert alone["growth_edge"] > 0.0
+
+    weighted = summarize_weighted_portfolio(
+        sims, current_prices={"AAPL": 100.0}, weights={"AAPL": 1.0}, horizon_days=252
+    )
+    equal = summarize_equal_weight_portfolio(
+        sims, current_prices={"AAPL": 100.0}, horizon_days=252
+    )
+
+    assert weighted["growth_edge"] == pytest.approx(alone["growth_edge"])
+    assert equal["growth_edge"] == pytest.approx(alone["growth_edge"])

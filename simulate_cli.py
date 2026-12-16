@@ -523,6 +523,7 @@ def run(
             combined,
             current_prices=current_prices,
             benchmark_return_pct=benchmark_return_pct,
+            horizon_days=horizon_days,
         )
 
     summary_df = pd.DataFrame(summaries).T if summaries else pd.DataFrame()
@@ -560,6 +561,7 @@ def run(
             current_prices=current_prices,
             weights=allocations["weight"],
             benchmark_return_pct=benchmark_return_pct,
+            horizon_days=horizon_days,
         )
         allocations = enforce_portfolio_risk_budget(
             allocations,
@@ -574,6 +576,7 @@ def run(
             current_prices=current_prices,
             weights=allocations["weight"],
             benchmark_return_pct=benchmark_return_pct,
+            horizon_days=horizon_days,
         )
     elif not allocations.empty:
         allocations = enforce_portfolio_risk_budget(

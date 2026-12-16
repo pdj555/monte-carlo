@@ -204,6 +204,7 @@ def summarize_weighted_portfolio(
     weights: Mapping[str, float] | pd.Series,
     quantiles: Sequence[float] | None = None,
     benchmark_return_pct: float | None = None,
+    horizon_days: float | None = None,
 ) -> pd.Series:
     """Return path-aware summary statistics for a weighted portfolio.
 
@@ -263,6 +264,7 @@ def summarize_weighted_portfolio(
         current_price=1.0,
         quantiles=quantiles,
         benchmark_return_pct=benchmark_return_pct,
+        horizon_days=horizon_days,
     )
     summary["component_count"] = float((weight_series > 0).sum())
     summary["invested_weight"] = float(weight_series.sum())
@@ -276,6 +278,7 @@ def summarize_equal_weight_portfolio(
     current_prices: Mapping[str, float],
     quantiles: Sequence[float] | None = None,
     benchmark_return_pct: float | None = None,
+    horizon_days: float | None = None,
 ) -> pd.Series:
     """Return summary statistics for an equal-weight portfolio."""
 
@@ -295,6 +298,7 @@ def summarize_equal_weight_portfolio(
         weights=weights,
         quantiles=quantiles,
         benchmark_return_pct=benchmark_return_pct,
+        horizon_days=horizon_days,
     )
 
 
