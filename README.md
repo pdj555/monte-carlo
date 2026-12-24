@@ -1,5 +1,7 @@
 # Monte Carlo
 
+Drawn one ticker at a time, a 50/50 pair with 0.8 correlation showed a 20-day 95% VaR of 10%. Drawn together it shows 13%, which is what the normal closed form gives. Simulating assets separately understates portfolio risk; this engine simulates them together.
+
 Monte Carlo simulation and walk-forward validation for portfolio decisions. A Python engine with auditable price provenance, exposed through a CLI and a Next.js workbench. Built for one job: decide whether a strategy deserves capital, with evidence.
 
 ```mermaid
